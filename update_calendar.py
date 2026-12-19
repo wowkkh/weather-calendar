@@ -1,6 +1,8 @@
 import os
 import math
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import pytz
 from datetime import datetime, timedelta, date
 from icalendar import Calendar, Event
@@ -92,9 +94,23 @@ def get_mid_emoji(wf):
     if '맑음' in wf: return "☀️"
     return "☀️"
 
+# 한국 공공 API는 해외 러너에서 간헐적으로 연결이 느려 타임아웃이 잦다.
+# 연결 10초/응답 30초, 연결 실패 시 최대 3회 재시도(2초, 4초 간격).
+_session = requests.Session()
+_session.mount('https://', HTTPAdapter(max_retries=Retry(
+    total=3, connect=3, read=2, backoff_factor=2,
+    status_forcelist=[429, 500, 502, 503, 504],
+    allowed_methods=['GET'],
+)))
+
+def http_get(url, **kwargs):
+    kwargs.setdefault('timeout', (10, 30))
+    return _session.get(url, **kwargs)
+
+
 def fetch_api(url, label=""):
     try:
-        res = requests.get(url, timeout=15)
+        res = http_get(url)
         if res.status_code != 200:
             print(f"[WARN] {label or 'API'} HTTP {res.status_code}: {res.text[:200]}")
             return None
@@ -106,7 +122,7 @@ def fetch_api(url, label=""):
             return None
         return data
     except requests.exceptions.Timeout:
-        print(f"[WARN] {label or 'API'} timeout (15s)")
+        print(f"[WARN] {label or 'API'} timeout")
         return None
     except requests.exceptions.RequestException as e:
         print(f"[WARN] {label or 'API'} request failed: {e}")
@@ -209,7 +225,7 @@ def fetch_warnings(now):
     )
     warnings = []
     try:
-        res = requests.get(url, timeout=15)
+        res = http_get(url)
         if res.status_code != 200:
             print(f"[WARN] 기상특보 HTTP {res.status_code}")
             return warnings
@@ -313,7 +329,7 @@ def fetch_earthquakes(now):
         f"?tm1={tm_from}&tm2={tm_to}&disp=1&help=0&authKey={API_KEY}"
     )
     try:
-        res = requests.get(url, timeout=15)
+        res = http_get(url)
         if res.status_code != 200:
             print(f"[WARN] 지진 HTTP {res.status_code}")
             return results
@@ -377,7 +393,7 @@ def fetch_typhoons(now):
         f"?tm={tm_utc}&mode=2&disp=1&help=0&authKey={API_KEY}"
     )
     try:
-        res = requests.get(url, timeout=15)
+        res = http_get(url)
         if res.status_code != 200:
             print(f"[WARN] 태풍 HTTP {res.status_code}")
             return results
@@ -681,9 +697,9 @@ def fetch_air_realtime(now):
         'ver': '1.0',
     }
     try:
-        res = requests.get(
+        res = http_get(
             'https://apis.data.go.kr/B552584/ArpltnInforInqireSvc/getCtprvnRltmMesureDnsty',
-            params=params, timeout=15)
+            params=params)
         if res.status_code != 200:
             print(f"[WARN] 에어코리아 실시간 HTTP {res.status_code}")
             return {}
@@ -735,9 +751,9 @@ def fetch_uv_index(now):
         'time': _living_base_time(now),
     }
     try:
-        res = requests.get(
+        res = http_get(
             'https://apis.data.go.kr/1360000/LivingWthrIdxServiceV5/getUVIdxV5',
-            params=params, timeout=15)
+            params=params)
         if res.status_code != 200:
             print(f"[WARN] 자외선지수 HTTP {res.status_code}")
             return None
@@ -794,8 +810,8 @@ def fetch_pollen_risk(now):
             'time': base_time,
         }
         try:
-            res = requests.get(f'https://apis.data.go.kr/1360000/HealthWthrIdxServiceV3/{ep}',
-                               params=params, timeout=15)
+            res = http_get(f'https://apis.data.go.kr/1360000/HealthWthrIdxServiceV3/{ep}',
+                               params=params)
             if res.status_code != 200:
                 if name == '참나무':
                     print(f"[WARN] 꽃가루 ({name}) HTTP {res.status_code}")
@@ -892,9 +908,9 @@ def fetch_air_forecast(now):
             'InformCode': code,          # 카멜 케이스 첫글자 대문자가 정확 (doc spec)
         }
         try:
-            res = requests.get(
+            res = http_get(
                 'https://apis.data.go.kr/B552584/ArpltnInforInqireSvc/getMinuDustFrcstDspth',
-                params=params, timeout=15)
+                params=params)
             if res.status_code != 200:
                 print(f"[WARN] 에어코리아 {code} HTTP {res.status_code}")
                 continue
